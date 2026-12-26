@@ -51,8 +51,57 @@ static class Native
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool ShowWindow(IntPtr window, int command);
+    [DllImport("user32.dll")]
+    public static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     public static extern int RegisterWindowMessage(string name);
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr window, uint which);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool IsHungAppWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern int GetWindowTextLength(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern int GetWindowLong(IntPtr window, int index);
+    [DllImport("user32.dll")]
+    static extern int SetWindowLong(IntPtr window, int index, int value);
+    [DllImport("dwmapi.dll")]
+    static extern int DwmGetWindowAttribute(IntPtr window, int what, out int value, int size);
+
+    // Stops Windows from choosing a hidden window when another one closes. A click on the taskbar still opens it.
+    public static void PassOver(IntPtr window, bool on)
+    {
+        const int EXSTYLE = -20, NOACTIVATE = 0x8000000;
+        int style = GetWindowLong(window, EXSTYLE);
+        SetWindowLong(window, EXSTYLE, on ? style | NOACTIVATE : style & ~NOACTIVATE);
+    }
+
+    // Gives the keyboard to the window behind this one, so nothing typed lands in a second desktop nobody sees.
+    public static void FocusNext(IntPtr window)
+    {
+        if (GetForegroundWindow() != window) return;
+        for (IntPtr w = GetWindow(window, 2); w != IntPtr.Zero; w = GetWindow(w, 2))
+        {
+            int cloaked; // Store apps that only look open
+            if (IsWindowVisible(w) && IsWindowEnabled(w) && !IsIconic(w) && !IsHungAppWindow(w) && GetWindowTextLength(w) > 0
+                && (GetWindowLong(w, -20) & 0x80000A8) == 0 // no overlays (on top or click-through), no tool windows, none that refuse the keyboard
+                && (DwmGetWindowAttribute(w, 14, out cloaked, 4) != 0 || cloaked == 0) && SetForegroundWindow(w)) return;
+        }
+        SetForegroundWindow(GetShellWindow());
+    }
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
@@ -867,17 +916,22 @@ class Mark : Picture
 class HoneyMeter : Label
 {
     double fill;
+    string all = "", little = ""; // Tiny only has room for the CPU
+    bool brief;
+    public bool Brief { set { brief = value; Write(); } }
+    void Write() { Text = brief ? little : all; Invalidate(); }
     public HoneyMeter()
     {
         AutoSize = false; Dock = DockStyle.Fill; Margin = new Padding(5, 7, 5, 7);
         TextAlign = ContentAlignment.MiddleCenter; AutoEllipsis = true; DoubleBuffered = true;
     }
-    public void Say(string text) { fill = 0; Text = text; Invalidate(); }
+    public void Say(string text) { fill = 0; all = little = text; Write(); }
     public void Show(string name, double cpu, long mb)
     {
         fill = Math.Max(0, Math.Min(1, cpu / 100));
-        Text = String.Format("{0}: {1:0.0}% CPU, {2:N0} MB", name, cpu, mb);
-        Invalidate();
+        all = String.Format("{0}: {1:0.0}% CPU, {2:N0} MB", name, cpu, mb);
+        little = String.Format("{0}: {1:0}% CPU", name, cpu);
+        Write();
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -914,7 +968,7 @@ class MainForm : Form
     readonly Label editionHead = Words(2, true), editionText = Words(1, false), switchHead = Words(2, true), switchText = Words(1, false),
         signInHead = Words(2, true), signInText = Words(1, false);
     readonly Mark editionMark = new Mark(), switchMark = new Mark(), signInMark = new Mark(), statusMark = new Mark();
-    readonly HoneyButton switchButton, openButton, signInButton, pinButton, forgetButton, endHomeButton, tinyButton, endButton;
+    readonly HoneyButton switchButton, openButton, signInButton, pinButton, forgetButton, endHomeButton, tinyButton, hideButton, endButton;
     readonly HoneyMeter game = new HoneyMeter(), rest = new HoneyMeter();
     readonly CheckBox awake, skip;
     readonly Timer timer = new Timer(), closing = new Timer(), skipping = new Timer();
@@ -922,7 +976,8 @@ class MainForm : Form
     readonly List<Label> quiet = new List<Label>(); // smaller explanations, in the softer text color
     RdpView view; // exists only while a second desktop is open, which keeps the start screen light
     Usage usage;
-    bool tiny, connected, cancelled, asking, ending, fresh, supplied;
+    bool tiny, away, wasTiny, connected, cancelled, asking, ending, fresh, supplied;
+    Point shownAt;
     int closingChecks, lostCode, skipChecks;
     byte[] pending; // a locked password, kept only once Windows has accepted it
     Rectangle normalBounds;
@@ -1012,14 +1067,18 @@ class MainForm : Form
 
         // Second desktop
         tinyButton = Soft("Tiny", delegate { ToggleTiny(); });
+        hideButton = Soft("Hide", delegate { GoAway(); });
         endButton = Soft("End", delegate { if (connected) EndSession(); else CancelOpening(); });
-        tips.SetToolTip(tinyButton, "Shrink to a corner and keep running. Ctrl+Alt+Home jumps to these buttons.");
+        tinyButton.MinimumSize = hideButton.MinimumSize = endButton.MinimumSize = new Size(72, 44); // all of Tiny's bar has to fit
+        tips.SetToolTip(hideButton, "Take DeskComb off the screen and keep it running. Click it on the taskbar or press Ctrl+Alt+Home to bring it back.");
+        tips.SetToolTip(tinyButton, "Shrink to a corner, stay on top and keep running. Ctrl+Alt+Home jumps to these buttons.");
         tips.SetToolTip(endButton, "Close everything on the second desktop. Ctrl+Alt+Home jumps to these buttons.");
-        bar.Dock = DockStyle.Top; bar.Height = 56; bar.ColumnCount = 4; bar.RowCount = 1; bar.Padding = new Padding(4, 2, 4, 2);
+        bar.Dock = DockStyle.Top; bar.Height = 56; bar.ColumnCount = 5; bar.RowCount = 1; bar.Padding = new Padding(4, 2, 4, 2);
         bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50)); bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
-        bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize)); bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+        for (int i = 0; i < 3; i++) bar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-        bar.Controls.Add(game, 0, 0); bar.Controls.Add(rest, 1, 0); bar.Controls.Add(tinyButton, 2, 0); bar.Controls.Add(endButton, 3, 0);
+        bar.Controls.Add(game, 0, 0); bar.Controls.Add(rest, 1, 0); bar.Controls.Add(tinyButton, 2, 0);
+        bar.Controls.Add(hideButton, 3, 0); bar.Controls.Add(endButton, 4, 0);
         cover.Dock = DockStyle.Fill;
         desk.Dock = DockStyle.Fill; desk.Visible = false;
         desk.Controls.Add(cover); desk.Controls.Add(bar);
@@ -1031,7 +1090,7 @@ class MainForm : Form
         ResumeLayout(false); PerformLayout();
 
         timer.Interval = 3000;
-        timer.Tick += delegate { UpdateStats(); };
+        timer.Tick += delegate { if (away) StayAway(); else UpdateStats(); };
         closing.Interval = 500;
         closing.Tick += delegate { CheckClosed(); };
         skipping.Interval = 50;
@@ -1043,7 +1102,11 @@ class MainForm : Form
         };
         home.Resize += delegate { Arrange(); };
         desk.Resize += delegate { PlaceView(); };
-        Activated += delegate { if (home.Visible) RefreshHome(); };
+        Activated += delegate
+        {
+            if (home.Visible) RefreshHome();
+            if (away) BeginInvoke((Action)delegate { if (away && Native.GetForegroundWindow() == Handle) ComeBack(true); }); // the taskbar or Alt+Tab
+        };
         Shown += delegate { homeSize = ClientSize; Arrange(); openButton.Focus(); if (openNow) OpenDesk(false, null, null); };
         RefreshHome();
         uint left;
@@ -1218,7 +1281,7 @@ class MainForm : Form
         game.Say("Opening..."); ShowBar(false);
         endButton.Text = "Cancel"; signInButton.Visible = pinButton.Visible = false;
         if (ask) cover.Say("Windows is asking you to sign in", "That box is Windows' own. DeskComb doesn't read or save what you type. To go back, press Cancel in that box.");
-        else cover.Say("Opening your second desktop", "This can take a moment.");
+        else cover.Say("Opening your second desktop", "This can take a moment. Once it opens, wait about 2 minutes before you lock your PC, so Windows can finish setting it up.");
         home.Visible = false; desk.Visible = true; cover.Visible = true;
         AcceptButton = null;
         try
@@ -1248,7 +1311,7 @@ class MainForm : Form
     // Until the desktop is open there is nothing to measure or shrink.
     void ShowBar(bool open)
     {
-        rest.Visible = tinyButton.Visible = open;
+        rest.Visible = tinyButton.Visible = hideButton.Visible = open;
         bar.ColumnStyles[1].Width = open ? 50 : 0;
     }
 
@@ -1323,6 +1386,7 @@ class MainForm : Form
     {
         timer.Stop(); skipping.Stop(); Native.UnregisterHotKey(Handle, 1); Native.StayAwake(false);
         if (pending != null) { pending = null; SavedSignIn.Forget(); } // never used, so don't leave its key behind
+        ComeBack(false);
         if (tiny) ToggleTiny();
         bool grew = connected;
         RdpView old = view; view = null; connected = false;
@@ -1380,12 +1444,13 @@ class MainForm : Form
 
     // Shrinks instead of minimizing: Windows can stop drawing a minimized remote desktop,
     // which would leave a screen-reading macro looking at a frozen picture.
+    // Tiny stays on top of other windows, so the macro is always in sight.
     void ToggleTiny()
     {
         tiny = !tiny;
         tinyButton.Text = tiny ? "Full size" : "Tiny";
         rest.Visible = endButton.Visible = !tiny;
-        bar.ColumnStyles[1].Width = tiny ? 0 : 50;
+        bar.ColumnStyles[1].Width = tiny ? 0 : 50; game.Brief = tiny;
         if (tiny)
         {
             normalState = WindowState;
@@ -1396,6 +1461,38 @@ class MainForm : Form
             Bounds = new Rectangle(a.Right - s.Width, a.Bottom - s.Height, s.Width, s.Height);
         }
         else { WindowState = FormWindowState.Normal; Bounds = normalBounds; WindowState = normalState; }
+        // -1 is on top, -2 is normal. The TopMost property does the same but can take the focus; 0x13 keeps size, place and focus.
+        Native.SetWindowPos(Handle, new IntPtr(tiny ? -1 : -2), 0, 0, 0, 0, 0x13);
+    }
+
+    // Moves Tiny off the screen, but not off the taskbar. Minimizing could stop Windows from drawing the second desktop.
+    void GoAway()
+    {
+        if (!connected || away) return;
+        wasTiny = tiny;
+        if (!tiny) ToggleTiny();
+        shownAt = Location; away = true;
+        StayAway(); Native.PassOver(Handle, true); Native.FocusNext(Handle);
+    }
+
+    // Also runs every few seconds, because Windows can move windows back when a screen is added, removed or resized.
+    void StayAway()
+    {
+        Rectangle all = SystemInformation.VirtualScreen;
+        if (all.IntersectsWith(Bounds)) Location = new Point(all.Right + 200, all.Bottom + 200);
+    }
+
+    void ComeBack(bool focus)
+    {
+        if (away)
+        {
+            away = false;
+            Rectangle a = Screen.FromPoint(shownAt).WorkingArea;
+            Location = new Point(Math.Max(a.Left, Math.Min(shownAt.X, a.Right - Width)), Math.Max(a.Top, Math.Min(shownAt.Y, a.Bottom - Height)));
+            Native.PassOver(Handle, false);
+            if (!wasTiny) ToggleTiny();
+        }
+        if (focus) Activate();
     }
 
     // The maximize button, a double-click on the title bar or Win+Up while Tiny: leave Tiny, then fill the screen.
@@ -1411,7 +1508,7 @@ class MainForm : Form
     {
         if (!connected || WindowState != FormWindowState.Minimized) return;
         Native.ShowWindow(Handle, 4);
-        if (!tiny) ToggleTiny();
+        if (away) StayAway(); else if (!tiny) ToggleTiny();
     }
 
     public static readonly int ShowMe = Native.RegisterWindowMessage("DeskComb.ShowMe");
@@ -1422,9 +1519,9 @@ class MainForm : Form
         if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == SC_MINIMIZE && connected)
         { if (!tiny) ToggleTiny(); return; }
         if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == SC_MAXIMIZE && tiny) { MaximizeFromTiny(); return; }
-        if (m.Msg == WM_HOTKEY) { Activate(); (connected ? tinyButton : endButton).Focus(); return; }
+        if (m.Msg == WM_HOTKEY) { ComeBack(true); (connected ? tinyButton : endButton).Focus(); return; }
         if (m.Msg == ShowMe && ShowMe != 0)
-        { if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, 9); Activate(); return; }
+        { if (WindowState == FormWindowState.Minimized) Native.ShowWindow(Handle, 9); ComeBack(true); return; }
         base.WndProc(ref m);
         if (m.Msg == WM_SIZE && m.WParam.ToInt64() == SIZE_MINIMIZED && connected) BeginInvoke((Action)KeepDrawing);
         if (m.Msg == WM_SIZE && m.WParam.ToInt64() == SIZE_MAXIMIZED && tiny) BeginInvoke((Action)MaximizeFromTiny);
@@ -1436,6 +1533,7 @@ class MainForm : Form
         base.OnFormClosing(e);
         uint sid;
         if (e.Cancel || !connected || ending || e.CloseReason != CloseReason.UserClosing || !Setup.FindSession(out sid)) return;
+        ComeBack(true); // closed from the taskbar while hidden
         DialogResult answer = MessageBox.Show(this, "End the second desktop too?\n\n"
             + "Yes: close everything there. Unsaved work there is lost.\n"
             + "No: leave it running without a picture. It keeps using memory, and a macro that reads the screen may stop.",

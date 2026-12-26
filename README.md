@@ -6,7 +6,7 @@
 
 DeskComb opens a second Windows desktop on the same PC. Your Bee Swarm Simulator macro can run there while you keep using your own mouse and keyboard.
 
-> **Early prototype.** It has opened a working second desktop on one PC so far, with Windows 11 Home. A macro ran there without problems while it was measured for 5 minutes. Runs of several hours have not been tested yet.
+> **Early prototype.** On our test PC with Windows 11 Home, a macro ran on the second desktop for 11 hours without a crash. It hasn't been tested on other PCs yet. If something doesn't work on your PC, please [open an issue](#found-a-problem).
 
 ![The DeskComb start screen, with picture sizes, a large Open button and a list of checks](docs/start-screen.png)
 
@@ -15,11 +15,12 @@ DeskComb opens a second Windows desktop on the same PC. Your Bee Swarm Simulator
 - Uses child sessions, a feature built into Windows. It does not change or inject anything into the game.
 - Lets you pick the picture size, from 800 × 600 to 1600 × 900.
 - Shows how much CPU and memory the game uses, next to everything else on the second desktop.
-- Shrinks to a corner instead of minimizing, because Windows can stop drawing a minimized session.
+- Shrinks to a corner and stays on top of other windows instead of minimizing, because Windows can stop drawing a minimized session.
+- Hide takes DeskComb off the screen while the second desktop keeps running. To bring it back, click it on the taskbar or press Ctrl+Alt+Home.
 - Asks before closing, so a second desktop is never left running by accident.
 - Can keep the PC awake while the second desktop is open. The screen can still turn off.
 - Keeps your startup apps off the second desktop, to save memory.
-- Works with the keyboard, screen readers, larger text and Windows contrast themes.
+- Made for the keyboard, screen readers, larger text and Windows contrast themes too. Contrast themes still need testing.
 
 ## What you need
 
@@ -36,6 +37,10 @@ Apps that start with Windows would normally open on the second desktop too. **Sk
 Windows can't always run the same Microsoft Store app on both desktops. If Spotify or Teams closes, or shows "Windows cannot access the specified device, path, or file", use that app on one desktop only. The desktop that opens it first keeps it, so close it there before opening it on the other one.
 
 Windows' own "Resume" feature can show the same message when the second desktop opens, with `CrossDeviceResume` in the title. It does no harm: press OK.
+
+### Locking your PC
+
+Wait about two minutes after the second desktop opens before you lock your PC. Windows is still setting up its own Start menu and search there. On our test PC, the lock screen came up black once, when we locked it about a minute after opening. Locking later has worked every time so far.
 
 ## Build it
 
@@ -59,7 +64,7 @@ You don't have to take our word for it. You can read the code in [`DeskComb.cs`]
 
 If you decide to trust it, allow only this one file:
 
-1. If you downloaded `DeskComb.exe`, get it only from this repository's Releases page. Open PowerShell in its folder and run `Get-FileHash .\DeskComb.exe`. The result must match the SHA-256 listed with that release. **If it doesn't match, delete the file and don't allow it.**
+1. If you downloaded `DeskComb.exe`, get it only from this repository's Releases page or from [our itch.io page](https://inklaxi.itch.io/deskcomb). Open PowerShell in its folder and run `Get-FileHash .\DeskComb.exe`. The result must match the SHA-256 listed with that release. **If it doesn't match, delete the file and don't allow it.**
 2. Add `DeskComb.exe` to your antivirus exclusions. Choose the file, not the whole folder. Menu names can differ between versions.
    - **McAfee:** My Protection > Real-Time Scanning > Excluded Files > Add file.
    - **Windows Security:** Virus & threat protection > Manage settings > Exclusions > Add or remove exclusions > Add an exclusion > File.
